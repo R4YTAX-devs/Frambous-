@@ -4,7 +4,7 @@
 #include <algorithm>
 #include "art.h"
 
-struct Fram { int col,row; float hp,cd,energy,act,born; int kind; };
+struct Fram { int col,row; float hp,cd,energy,act,born; int kind; float ult; };
 struct Zed  { int col; float y,hp,atk,hit; };
 #define ZHP (level==1?22.0f:36.0f)
 struct Fx   { int type; Vector2 a,b; float t; };
@@ -13,6 +13,7 @@ static std::vector<Zed> zs;
 static std::vector<Fx> fx;
 static Texture2D wolf[3], zed[3], bg, bar, card, roundT, button, walk[4], ult[4], blink, title;
 static float ultCd;
+static Sound buzz;
 static int drag=-1, level=1, goal=20, starK;
 static float cardCd[2];
 static Texture2D wolfB[3], ultB[4], blinkB;
@@ -75,7 +76,12 @@ static void drawFram(const Fram& f){
     float pop=fminf(1,(f.born-0.12f)/0.35f);
     sc*=1+sinf(pop*PI)*0.25f-(1-pop)*0.5f;
     DrawEllipse(x,y-4,50,11,Fade(BLACK,0.18f));
-    if(f.act<0){
+    if(f.ult>0){                       // ultimate form
+        float br=sinf(t*9)*0.03f;
+        DrawCircleGradient(x,y-50,95+sinf(t*14)*8,Fade(CYAN,0.55f),Fade(CYAN,0));
+        if(f.act>=0 && f.act<0.18f) spr(ult[1],x+dir*8,y-30*sinf(f.act/0.18f*PI),170.0f/471,1.05f,0.96f,0,flip,WHITE);
+        else spr(ult[0],x,y+8,170.0f/471,1-br,1+br,0,flip,WHITE);
+    } else if(f.act<0){
         float br=sinf(t*3)*0.025f;
         spr(fmodf(t,3.4f)<0.16f?blinkB:W[0],x,y,sc,1-br,1+br,sinf(t*1.3f)*1.5f,flip,WHITE);
     } else if(f.act<0.1f){             // in-between: start sinking
@@ -152,21 +158,37 @@ static void update(float dt){
         if(!block){ z.atk=-1; z.y+=(level==1?34:44)*dt; continue; }
         float was=z.atk<0?0:z.atk;
         z.atk=was+dt;
-        if(was<0.75f && z.atk>=0.75f){ block->hp-=level==1?12:17; shake=0.15f; PlaySound(thud); }
+        if(was<0.75f && z.atk>=0.75f){ if(block->ult<=0) block->hp-=level==1?12:17; shake=0.15f; PlaySound(thud); }
         if(z.atk>1.4f) z.atk=0;
     }
     ultCd-=dt;
     for(auto& f:fs){
         f.born+=dt; if(f.born<0.5f) continue;
         f.cd-=dt;
+        if(f.ult>0){                   // close range only: two tiles, huge damage
+            f.ult-=dt; f.energy=0;
+            if(f.act>=0){ f.act+=dt; if(f.act>0.18f) f.act=-1; }
+            if(f.cd<=0){
+                for(auto& z:zs){
+                    float gap=rowY(f.row)-z.y;
+                    if(z.col!=f.col || gap<-30 || gap>2*166*ms) continue;
+                    z.hp-=14; z.hit=0.15f; f.act=0; f.cd=0.35f; shake=0.1f;
+                    fx.push_back({0,{colX(f.col),rowY(f.row)-10},{colX(z.col),z.y-10},0});
+                }
+            }
+            if(!IsSoundPlaying(buzz)) PlaySound(buzz);
+            if(f.ult<=0){ f.act=-1; f.cd=0.3f; }
+            continue;
+        }
         Zed* t=nullptr;
         for(auto& z:zs) if(z.col==f.col && z.y<rowY(f.row)+30 && (!t || z.y>t->y)) t=&z;
         if(f.act<0){ if(t && f.cd<=0) f.act=0; continue; }
         float was=f.act;
         f.act+=dt;
-        if(was<0.32f && f.act>=0.32f && t){
+        if(was<0.46f && f.act>=0.46f && t){
             t->hp-=4; t->hit=0.12f; f.energy=fminf(1,f.energy+0.1f);
-            fx.push_back({0,{colX(f.col),rowY(f.row)-25},{colX(t->col),t->y-20},0});
+            float d=f.col==2?-1.0f:1.0f;
+            fx.push_back({0,{colX(f.col)+d*54,rowY(f.row)+55-93},{colX(t->col),t->y-20},0});
             PlaySound(zap);
         }
         if(f.act>0.9f){ f.act=-1; f.cd=0.3f; }
@@ -174,38 +196,6 @@ static void update(float dt){
     fs.erase(std::remove_if(fs.begin(),fs.end(),[](const Fram& f){return f.hp<=0;}),fs.end());
     kill();
 }
-// Sprite centred on a point
-static void mid(Texture2D t,float x,float y,float sc){
-    DrawTexturePro(t,{0,0,(float)t.width,(float)t.height},{x,y,t.width*sc,t.height*sc},{t.width*sc/2,t.height*sc/2},0,WHITE);
-}
-static void drawCine(Vector2 p){
-    Texture2D* U=starK?ultB:ult;
-    DrawRectangle(0,0,720,H,Fade({6,10,40,255},0.75f*ease(cine*5)*ease((3.5f-cine)*4)));
-    float m=H/2;
-    if(cine<1.4f){          // slash opens, charged close-up slides in
-        float h=240*ease((cine-0.2f)*4);
-        DrawLineEx({0,m+220},{720*ease(cine*4),m+220-440*ease(cine*4)},12,WHITE);
-        Color b={28,48,125,255};
-        DrawTriangle({0,m+220-h},{0,m+220+h},{720,m-220+h},b);
-        DrawTriangle({0,m+220-h},{720,m-220+h},{720,m-220-h},b);
-        DrawLineEx({0,m+220-h},{720,m-220-h},10,CYAN); DrawLineEx({0,m+220+h},{720,m-220+h},10,CYAN);
-        for(int i=0;i<12;i++){ float x=fmodf(i*131+cine*1400,900)-90, y=m-x*0.6f+220+(i%5-2)*70; DrawLineEx({x,y},{x+80,y-49},3,Fade(WHITE,0.5f)); }
-        if(h>60) mid(U[0],-300+660*ease((cine-0.35f)*3)+cine*20,m,1.3f*h/240);
-    } else if(cine<1.9f){   // leap into the sky
-        float k=ease((cine-1.4f)*2);
-        mid(U[1],p.x+(360-p.x)*k,p.y+(300-p.y)*k,0.45f+0.35f*k);
-    } else if(cine<2.9f){   // beam
-        float sc=1.0f+sinf(cine*40)*0.015f, top=130;
-        mid(U[2],360,top+U[2].height*sc/2,sc);
-        Vector2 tip={360+U[2].width*sc*0.3f,top+U[2].height*sc-10};
-        for(int c=0;c<3;c++) bolt(tip,{colX(c),H-270},22);
-        DrawRectangle(0,0,720,H,Fade(WHITE,0.9f*(1-ease((cine-2.1f)*3))*(cine>2.1f)));
-    } else {                // land
-        float k=ease((cine-2.9f)*3);
-        mid(U[3],360+(p.x-360)*k,300+(p.y-50-300)*k,0.8f-0.45f*k);
-    }
-}
-
 int main(int,char**){
     SetConfigFlags(FLAG_MSAA_4X_HINT|FLAG_VSYNC_HINT);
     InitWindow(0,0,"Frams");
@@ -223,6 +213,10 @@ bg=load("map.png"); bar=load("bar.png"); card=load("card.png"); roundT=load("rou
     ult[2]=ultB[2]=paintArt(ult2_a); walk[2]=paintArt(walk2_a);
     ult[3]=ultB[3]=paintArt(ult3_a); walk[3]=paintArt(walk3_a);
     bubble=tone(0,260,880,0.14f,0.6f); zap=tone(1,900,300,0.14f,0.3f); thud=tone(2,140,50,0.22f,0.7f);
+    { int n=22050; short* d=(short*)MemAlloc(n*sizeof(short));
+      for(int i=0;i<n;i++){ float t=i/44100.0f; float gate=fmodf(t*34,1)<0.55f?1.0f:0.15f;
+        d[i]=(short)((sinf(2*PI*95*t)>0?0.5f:-0.5f)*gate*(0.6f+GetRandomValue(0,40)/100.0f)*9000); }
+      Wave w={(unsigned)n,44100,16,1,d}; buzz=LoadSoundFromWave(w); UnloadWave(w); }
     float sc=GetScreenWidth()/720.0f;
     H=GetScreenHeight()/sc;
     ms=fmaxf(720.0f/bg.width,H/bg.height); ox=(720-bg.width*ms)/2; oy=(H-bg.height*ms)/2;
@@ -249,9 +243,8 @@ bg=load("map.png"); bar=load("bar.png"); card=load("card.png"); roundT=load("rou
         } else {
             if(tap){
                 if(ready>=0 && CheckCollisionPointRec(m,ult_)){
-                    PlaySound(bubble); fs[ready].energy=0; ultCd=8; cine=0;
-                    starK=fs[ready].kind; starC=fs[ready].col; starR=fs[ready].row;
-                    star={colX(starC),rowY(starR)+55};
+                    fs[ready].energy=0; ultCd=8; fs[ready].ult=8; fs[ready].act=-1; fs[ready].cd=0;
+                    shake=0.4f; PlaySound(buzz);
                 } else for(int i=0;i<1;i++) if(CheckCollisionPointRec(m,{20+i*172.0f,H-230,170,215}) && cardCd[i]<=0){ drag=i; PlaySound(bubble); }
             }
             if(drag>=0 && IsMouseButtonReleased(0)){
@@ -295,7 +288,13 @@ bg=load("map.png"); bar=load("bar.png"); card=load("card.png"); roundT=load("rou
             for(int i=0;i<(int)fs.size();i++) order.push_back({rowY(fs[i].row),i});
             for(int i=0;i<(int)zs.size();i++) order.push_back({zs[i].y,-1-i});
             std::sort(order.begin(),order.end());
-            for(auto& o:order) if(o.second>=0){ Fram& f=fs[o.second]; if(cine<0 || f.col!=starC || f.row!=starR) drawFram(f); } else drawZed(zs[-1-o.second]);
+            for(auto& f:fs) if(f.ult>0){       // charged lane
+                float x=colX(f.col), y=rowY(f.row), top=y-2*166*ms;
+                DrawRectangleRounded({x-70*ms,top,140*ms,y-top},0.3f,8,Fade(CYAN,0.2f));
+                bolt({x-60*ms,y},{x-60*ms,top},3); bolt({x+60*ms,y},{x+60*ms,top},3);
+                bolt({x-60*ms,top},{x+60*ms,top},6);
+            }
+            for(auto& o:order) if(o.second>=0){ Fram& f=fs[o.second]; drawFram(f); } else drawZed(zs[-1-o.second]);
             for(auto& f:fx){
                 if(f.type==0) bolt(f.a,f.b,5);
                 else if(f.type==2){
@@ -325,7 +324,6 @@ bg=load("map.png"); bar=load("bar.png"); card=load("card.png"); roundT=load("rou
                 ui(roundT,{ult_.x-p,ult_.y-p,ult_.width+p*2,ult_.height+p*2},WHITE);
                 spr((fs[ready].kind?wolfB:wolf)[2],ult_.x+70,ult_.y+102,66.0f/wolf[2].height,1,1,0,false,WHITE);
             }
-            if(cine>=0) drawCine(star);
             if(hearts<=0 || kills>=goal){
                 DrawRectangle(0,0,720,H,Fade(BLACK,0.55f));
                 ui(button,{90,H*0.42f,540,170},WHITE);
