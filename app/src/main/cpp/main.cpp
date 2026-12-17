@@ -65,6 +65,7 @@ static void text(const char* s,float x,float y,float size,Color c){
     DrawTextEx(font,s,{x-m.x/2,y-m.y/2},size,1,c);
 }
 
+static float ease(float k){ k=k<0?0:k>1?1:k; return k*k*(3-2*k); }
 static void drawFram(const Fram& f){
     float x=colX(f.col), y=rowY(f.row)+55, sc=140.0f/wolf[0].height, t=GetTime()+f.col+f.row*0.7f;
     bool flip=f.col==2;
@@ -74,16 +75,22 @@ static void drawFram(const Fram& f){
     float pop=fminf(1,(f.born-0.12f)/0.35f);
     sc*=1+sinf(pop*PI)*0.25f-(1-pop)*0.5f;
     DrawEllipse(x,y-4,50,11,Fade(BLACK,0.18f));
-    if(f.act<0){                       // idle: breathing and a small look-around tilt
+    if(f.act<0){
         float br=sinf(t*3)*0.025f;
-        spr(fmodf(t,3.4f)<0.16f?(f.kind?blinkB:blink):W[0],x,y,sc,1-br,1+br,sinf(t*1.3f)*1.5f,flip,WHITE);
-    } else if(f.act<0.32f){            // wind up: sink down and charge
-        float k=f.act/0.32f;
-        spr(W[1],x-dir*10*k,y,sc,1+0.08f*k,1-0.08f*k,0,flip,WHITE);
+        spr(fmodf(t,3.4f)<0.16f?blinkB:W[0],x,y,sc,1-br,1+br,sinf(t*1.3f)*1.5f,flip,WHITE);
+    } else if(f.act<0.1f){             // in-between: start sinking
+        float k=ease(f.act/0.1f);
+        spr(W[0],x-dir*5*k,y,sc,1+0.1f*k,1-0.12f*k,-dir*4*k,flip,WHITE);
+    } else if(f.act<0.32f){            // crouch and charge
+        float k=ease((f.act-0.1f)/0.22f);
+        spr(W[1],x-dir*(5+9*k),y,sc,1.02f+0.08f*k,0.98f-0.08f*k,0,flip,WHITE);
         for(int i=0;i<5;i++){ float a=t*12+i*1.26f; DrawCircle(x+cosf(a)*55*(1-k*0.5f),y-55+sinf(a)*45*(1-k*0.5f),4,CYAN); }
-    } else {                           // pounce and return
-        float k=fminf(1,(f.act-0.32f)/0.35f), j=sinf(k*PI);
-        spr(W[2],x+dir*14*j,y-42*j,sc,1,1,-dir*6*j,flip,WHITE);
+    } else if(f.act<0.68f){            // stretch, fly, fall
+        float k=(f.act-0.32f)/0.36f, j=sinf(k*PI), st=(1-ease(k*3))*0.14f;
+        spr(W[2],x-dir*14*(1-ease(k*4))+dir*18*j,y-44*j,sc,1+st,1-st,dir*(-9+18*k),flip,WHITE);
+    } else {                           // land softly and stand up
+        float k=ease((f.act-0.68f)/0.22f), q=0.13f*(1-k);
+        spr(k<0.5f?W[1]:W[0],x,y,sc,1+q,1-q,0,flip,WHITE);
     }
     DrawRectangleRounded({x-32,y+4,64,9},1,6,DARK);
     DrawRectangleRounded({x-30,y+6,60*fmaxf(0,f.hp)/30,5},1,6,{130,230,70,255});
@@ -93,12 +100,28 @@ static void drawZed(const Zed& z){
     bool flip=z.col==2;
     Color c=z.hit>0?Color{255,150,150,255}:WHITE;
     DrawEllipse(x,y-4,55,12,Fade(BLACK,0.18f));
-    if(z.atk<0) {
-        float step=z.y/10; int i=(int)step%4;
-        spr(walk[i],x,y,175.0f/315,1,1-sinf(fmodf(step,1)*PI)*0.02f,0,flip,c);
+    float d=flip?-1.0f:1.0f, a=z.atk, zs_=175.0f/315;
+    if(a<0){
+        float step=z.y/10; int i=(int)step%4; float u=fmodf(step,1);
+        spr(walk[i],x,y,zs_,1,1-sinf(u*PI)*0.025f,sinf(step*PI/2)*2.5f,flip,c);
+    } else if(a<0.25f){                // plant feet, lean back
+        float k=ease(a/0.25f);
+        spr(walk[1],x,y,zs_,1+0.05f*k,1-0.07f*k,-d*9*k,flip,c);
+    } else if(a<0.65f){                // lift the club
+        float k=ease((a-0.25f)/0.4f);
+        spr(zed[1],x-d*6*k,y,sc,1.04f-0.06f*k,0.95f+0.11f*k,d*(5-15*k),flip,c);
+    } else if(a<0.75f){                // fast swing with a motion trail
+        float k=(a-0.65f)/0.1f;
+        spr(zed[1],x+d*12*k,y,sc,1,1.06f-0.1f*k,d*(-10+28*k*k),flip,c);
+        DrawRing({x+d*10,y-95},78,94,flip?270.0f:-90.0f,(flip?270.0f:-90.0f)+d*130*k,24,Fade(WHITE,0.5f));
+    } else if(a<1.1f){                 // impact and bounce
+        float k=ease((a-0.75f)/0.35f), q=0.14f*(1-k);
+        spr(zed[2],x,y,sc,1+q,1-q,0,flip,c);
+        DrawRing({x+d*45,y-8},k*60,k*60+9*(1-k),0,360,32,Fade(WHITE,1-k));
+    } else {                           // pull the club back up
+        float k=ease((a-1.1f)/0.3f);
+        spr(k<0.4f?zed[2]:walk[1],x,y,sc*(k<0.4f?1:zed[0].height/315.0f),1,0.94f+0.06f*k,d*8*(1-k),flip,c);
     }
-    else if(z.atk<0.6f) spr(zed[1],x,y,sc,1,1,-z.atk*7*(flip?-1:1),flip,c);
-    else spr(zed[2],x,y,sc,1.04f,0.96f,0,flip,c);
     DrawRectangleRounded({x-30,y-190,60,9},1,6,DARK);
     DrawRectangleRounded({x-28,y-188,56*fmaxf(0,z.hp)/ZHP,5},1,6,{245,80,60,255});
 }
@@ -129,8 +152,8 @@ static void update(float dt){
         if(!block){ z.atk=-1; z.y+=(level==1?34:44)*dt; continue; }
         float was=z.atk<0?0:z.atk;
         z.atk=was+dt;
-        if(was<0.6f && z.atk>=0.6f){ block->hp-=level==1?10:14; shake=0.15f; PlaySound(thud); }
-        if(z.atk>1.1f) z.atk=0;
+        if(was<0.75f && z.atk>=0.75f){ block->hp-=level==1?12:17; shake=0.15f; PlaySound(thud); }
+        if(z.atk>1.4f) z.atk=0;
     }
     ultCd-=dt;
     for(auto& f:fs){
@@ -146,7 +169,7 @@ static void update(float dt){
             fx.push_back({0,{colX(f.col),rowY(f.row)-25},{colX(t->col),t->y-20},0});
             PlaySound(zap);
         }
-        if(f.act>0.7f){ f.act=-1; f.cd=0.5f; }
+        if(f.act>0.9f){ f.act=-1; f.cd=0.3f; }
     }
     fs.erase(std::remove_if(fs.begin(),fs.end(),[](const Fram& f){return f.hp<=0;}),fs.end());
     kill();
@@ -155,7 +178,6 @@ static void update(float dt){
 static void mid(Texture2D t,float x,float y,float sc){
     DrawTexturePro(t,{0,0,(float)t.width,(float)t.height},{x,y,t.width*sc,t.height*sc},{t.width*sc/2,t.height*sc/2},0,WHITE);
 }
-static float ease(float k){ k=Clamp01(k); return k*k*(3-2*k); }
 static void drawCine(Vector2 p){
     Texture2D* U=starK?ultB:ult;
     DrawRectangle(0,0,720,H,Fade({6,10,40,255},0.75f*ease(cine*5)*ease((3.5f-cine)*4)));
@@ -191,12 +213,15 @@ int main(int,char**){
     font=LoadFontEx("font.ttf",72,0,0);
     if(font.texture.id==0) font=GetFontDefault();
     SetTextureFilter(font.texture,TEXTURE_FILTER_BILINEAR);
-    for(int i=0;i<3;i++){ wolf[i]=load(TextFormat("wolf%d.png",i)); zed[i]=load(TextFormat("zed%d.png",i)); }
-    bg=load("map.png"); bar=load("bar.png"); card=load("card.png"); roundT=load("round.png"); button=load("button.png");
-    blink=load("blink.png");
-    wolfB[0]=paintArt(wolf0_a); wolfB[1]=paintArt(wolf1_a); wolfB[2]=paintArt(wolf2_a); blinkB=paintArt(blink_a);
-    ultB[0]=paintArt(ult0_a); ultB[1]=paintArt(ult1_a); ultB[2]=paintArt(ult2_a); ultB[3]=paintArt(ult3_a); title=load("title.png");
-    for(int i=0;i<4;i++){ walk[i]=load(TextFormat("walk%d.png",i)); ult[i]=load(TextFormat("ult%d.png",i)); }
+bg=load("map.png"); bar=load("bar.png"); card=load("card.png"); roundT=load("round.png"); button=load("button.png");
+    blink=blinkB=paintArt(blink_a); title=load("title.png");
+    wolf[0]=wolfB[0]=paintArt(wolf0_a); zed[0]=paintArt(zed0_a);
+    wolf[1]=wolfB[1]=paintArt(wolf1_a); zed[1]=paintArt(zed1_a);
+    wolf[2]=wolfB[2]=paintArt(wolf2_a); zed[2]=paintArt(zed2_a);
+    ult[0]=ultB[0]=paintArt(ult0_a); walk[0]=paintArt(walk0_a);
+    ult[1]=ultB[1]=paintArt(ult1_a); walk[1]=paintArt(walk1_a);
+    ult[2]=ultB[2]=paintArt(ult2_a); walk[2]=paintArt(walk2_a);
+    ult[3]=ultB[3]=paintArt(ult3_a); walk[3]=paintArt(walk3_a);
     bubble=tone(0,260,880,0.14f,0.6f); zap=tone(1,900,300,0.14f,0.3f); thud=tone(2,140,50,0.22f,0.7f);
     float sc=GetScreenWidth()/720.0f;
     H=GetScreenHeight()/sc;
@@ -227,7 +252,7 @@ int main(int,char**){
                     PlaySound(bubble); fs[ready].energy=0; ultCd=8; cine=0;
                     starK=fs[ready].kind; starC=fs[ready].col; starR=fs[ready].row;
                     star={colX(starC),rowY(starR)+55};
-                } else for(int i=0;i<2;i++) if(CheckCollisionPointRec(m,{20+i*172.0f,H-230,170,215}) && cardCd[i]<=0){ drag=i; PlaySound(bubble); }
+                } else for(int i=0;i<1;i++) if(CheckCollisionPointRec(m,{20+i*172.0f,H-230,170,215}) && cardCd[i]<=0){ drag=i; PlaySound(bubble); }
             }
             if(drag>=0 && IsMouseButtonReleased(0)){
                 int k=drag; drag=-1;
@@ -286,8 +311,8 @@ int main(int,char**){
             for(int i=0;i<4;i++){
                 Rectangle q={20+i*172.0f,H-230,170,215};
                 if(i==drag) q.y-=20;
-                ui(card,q,i<2?WHITE:Color{190,180,170,255});
-                if(i<2){
+                ui(card,q,i<1?WHITE:Color{190,180,170,255});
+                if(i<1){
                     spr(i?wolfB[0]:wolf[0],q.x+92,q.y+145,105.0f/wolf[0].height,1,1,0,false,WHITE);
                     text(i?"Voltail II":"Voltail",q.x+85,q.y+163,26,DARK);
                     text(cardCd[i]>0?TextFormat("wait %d",(int)cardCd[i]+1):"drag me",q.x+85,q.y+192,22,DARK);
