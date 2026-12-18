@@ -4,9 +4,14 @@
 #include <algorithm>
 #include "art.h"
 
-struct Fram { int col,row; float hp,cd,energy,act,born; int kind; float ult; };
+struct Fram { int col,row; float hp,cd,energy,act,born; int kind; float ult; float tx,ty,tf,ucd; int face; };
 struct Zed  { int col; float y,hp,atk,hit; };
 #define ZHP (level==1?22.0f:36.0f)
+#define ULT_TIME 10.0f      // seconds of rampage after the transform
+#define ULT_FORM 1.3f       // transform: charge, burst, settle
+#define ULT_FRAM_CD 60.0f   // each Fram: seconds before it can use its ultimate again
+#define ULT_ALL_CD 30.0f    // whole team: seconds before ANY Fram can start another ultimate
+#define ULT_CHARGE 0.05f    // energy per hit (1.0 = ready), so about 20 hits
 struct Fx   { int type; Vector2 a,b; float t; };
 static std::vector<Fram> fs;
 static std::vector<Zed> zs;
@@ -22,6 +27,8 @@ static Font font;
 static Sound bubble, zap, thud;
 static float H, ms, ox, oy, spawnT, shake, cine=-1;
 static int hearts, kills, screen;
+static float scrT;
+static void go(int s){ screen=s; scrT=0; }
 static const Color DARK={96,52,24,255}, CYAN={110,230,255,255};
 
 static float colX(int c){ const float x[3]={297,470,648}; return ox+x[c]*ms; }
@@ -67,6 +74,18 @@ static void text(const char* s,float x,float y,float size,Color c){
 }
 
 static float ease(float k){ k=k<0?0:k>1?1:k; return k*k*(3-2*k); }
+static float easeBack(float k){ k=k<0?0:k>1?1:k; float c=1.70158f; return 1+(c+1)*powf(k-1,3)+c*powf(k-1,2); }
+static void bolt(Vector2 a,Vector2 b,float w);
+// Rampage lunge: ground offset from the Fram's tile at time a of its attack (back-step, dash, hold, return).
+static Vector2 rampOffAt(const Fram& f,float a){
+    float vx=f.tx-colX(f.col), vy=f.ty-(rowY(f.row)+55);
+    float len=sqrtf(vx*vx+vy*vy), ux=len>1?vx/len:0, uy=len>1?vy/len:0;
+    float bx=-ux*14, by=-uy*8;
+    if(a<0.2f){ float k=ease(a/0.2f); return {bx*k,by*k}; }
+    if(a<0.42f){ float k=(a-0.2f)/0.22f, e=k*k; return {bx+(vx-bx)*e,by+(vy-by)*e}; }
+    if(a<0.58f) return {vx,vy};
+    float k=ease((a-0.58f)/0.42f); return {vx*(1-k),vy*(1-k)};
+}
 static void drawFram(const Fram& f){
     float x=colX(f.col), y=rowY(f.row)+55, sc=140.0f/wolf[0].height, t=GetTime()+f.col+f.row*0.7f;
     bool flip=f.col==2;
@@ -75,12 +94,46 @@ static void drawFram(const Fram& f){
     Texture2D* W=f.kind?wolfB:wolf;
     float pop=fminf(1,(f.born-0.12f)/0.35f);
     sc*=1+sinf(pop*PI)*0.25f-(1-pop)*0.5f;
-    DrawEllipse(x,y-4,50,11,Fade(BLACK,0.18f));
-    if(f.ult>0){                       // ultimate form
-        float br=sinf(t*9)*0.03f;
-        DrawCircleGradient(x,y-50,95+sinf(t*14)*8,Fade(CYAN,0.55f),Fade(CYAN,0));
-        if(f.act>=0 && f.act<0.18f) spr(ult[1],x+dir*8,y-30*sinf(f.act/0.18f*PI),170.0f/471,1.05f,0.96f,0,flip,WHITE);
-        else spr(ult[0],x,y+8,170.0f/471,1-br,1+br,0,flip,WHITE);
+    Vector2 ro=(f.ult>0&&f.tf<=0&&f.act>=0)?rampOffAt(f,f.act):Vector2{0,0};
+    DrawEllipse(x+ro.x,y-4+ro.y,50,11,Fade(BLACK,0.18f));
+    if(f.ult>0){                       // ultimate: transform, then rampage
+        Texture2D* U=f.kind?ultB:ult;
+        bool uf=f.face?f.face==2:flip; float ud=uf?-1:1, us=170.0f/471;
+        if(f.tf>0){                    // charge, burst, roar, settle
+            float p=1-f.tf/ULT_FORM;
+            DrawCircleGradient(x,y-50,70+p*70+sinf(t*30)*6,Fade(CYAN,0.2f+0.45f*p),Fade(CYAN,0));
+            if(p<0.4f){
+                float k=ease(p/0.4f); Color tc={(unsigned char)(255-100*k),(unsigned char)(255-30*k),255,255};
+                spr(W[1],x+sinf(t*70)*3*k,y,sc,1.02f+0.1f*k,0.98f-0.1f*k,0,flip,tc);
+                for(int i=0;i<8;i++){ float a=t*11+i*0.785f, r=95*(1-k)+18; DrawCircle(x+cosf(a)*r,y-55+sinf(a)*r*0.7f,4,CYAN); }
+            } else if(p<0.62f){ float k=ease((p-0.4f)/0.22f); spr(U[2],x,y+8,us,1+0.18f*(1-k),1-0.1f*(1-k),0,uf,WHITE); }
+            else if(p<0.82f){ float k=ease((p-0.62f)/0.2f), q=0.16f*(1-k); spr(U[3],x,y+8,us,1+q,1-q,0,uf,WHITE); }
+            else { float k=ease((p-0.82f)/0.18f), q=0.08f*(1-k); spr(U[0],x,y+8,us,1+q,1-q,0,uf,WHITE); }
+        } else {
+            float a=f.act, br=sinf(t*9)*0.03f;
+            DrawCircleGradient(x+ro.x,y-50+ro.y,110+sinf(t*7)*10,Fade(CYAN,0.5f+0.15f*sinf(t*6)),Fade(CYAN,0));
+            float sa=floorf(t*6)*2.3f, px=x+ro.x+cosf(sa)*55, py=y-40+ro.y+sinf(sa*1.7f)*30;
+            bolt({px,py},{px+cosf(sa*3)*35,py+sinf(sa*3)*35},2.5f);
+            for(int i=0;i<5;i++){ float b=t*3+i*1.257f; DrawCircle(x+ro.x+cosf(b)*68,y-62+ro.y+sinf(b)*42,3,Fade(WHITE,0.8f)); }
+            if(a<0) spr(U[0],x,y+8,us,1-br,1+br,0,uf,WHITE);
+            else if(a<0.2f){                   // anticipation: crouch, lean back, gather
+                float k=ease(a/0.2f);
+                spr(U[0],x+ro.x,y+8+ro.y,us,1+0.14f*k,1-0.16f*k,-ud*7*k,uf,WHITE);
+                for(int i=0;i<6;i++){ float b=t*14+i*1.05f, r=90*(1-k)+20; DrawCircle(x+cosf(b)*r,y-55+sinf(b)*r*0.6f,4,CYAN); }
+            } else if(a<0.42f){                // dash with a trail
+                float k=(a-0.2f)/0.22f, vx=f.tx-colX(f.col), vy=f.ty-(rowY(f.row)+55);
+                float rot=ud*atan2f(vy,fabsf(vx))*57.3f*0.5f;
+                for(int g=3;g>=1;g--){ Vector2 og=rampOffAt(f,fmaxf(0.2f,a-0.035f*g)); spr(U[1],x+og.x,y+og.y,us,1.1f,0.94f,rot,uf,Fade(CYAN,0.3f/g)); }
+                spr(U[1],x+ro.x,y+ro.y,us,1.12f+0.08f*k,0.92f-0.06f*k,rot,uf,WHITE);
+            } else if(a<0.58f){                // impact: heavy squash
+                float k=(a-0.42f)/0.16f, q=0.18f*(1-ease(k));
+                spr(U[3],x+ro.x,y+8+ro.y,us,1+q*1.2f,1-q,0,uf,WHITE);
+            } else {                           // hop back and land
+                float k=(a-0.58f)/0.42f, hop=sinf(k*PI)*26;
+                if(k<0.6f) spr(U[1],x+ro.x,y+ro.y-hop,us,1,1,-ud*6,uf,WHITE);
+                else { float kk=ease((k-0.6f)/0.4f), q=0.14f*(1-kk); spr(U[0],x+ro.x,y+8+ro.y-hop,us,1+q,1-q,0,uf,WHITE); }
+            }
+        }
     } else if(f.act<0){
         float br=sinf(t*3)*0.025f;
         spr(fmodf(t,3.4f)<0.16f?blinkB:W[0],x,y,sc,1-br,1+br,sinf(t*1.3f)*1.5f,flip,WHITE);
@@ -100,6 +153,9 @@ static void drawFram(const Fram& f){
     }
     DrawRectangleRounded({x-32,y+4,64,9},1,6,DARK);
     DrawRectangleRounded({x-30,y+6,60*fmaxf(0,f.hp)/30,5},1,6,{130,230,70,255});
+    DrawRectangleRounded({x-32,y+15,64,8},1,6,DARK);       // ultimate energy / rampage time
+    if(f.ult>0) DrawRectangleRounded({x-30,y+17,60*Clamp01(f.ult/ULT_TIME),4},1,6,CYAN);
+    else DrawRectangleRounded({x-30,y+17,60*Clamp01(f.energy),4},1,6,f.energy>=1?(f.ucd>0?Color{150,150,150,255}:Color{255,225,90,255}):Color{90,200,255,255});
 }
 static void drawZed(const Zed& z){
     float x=colX(z.col), y=z.y+55, sc=175.0f/zed[0].height;
@@ -139,6 +195,17 @@ static void bolt(Vector2 a,Vector2 b,float w){
         DrawLineEx(p,q,w*2.8f,Fade(CYAN,0.45f)); DrawLineEx(p,q,w,WHITE); p=q;
     }
 }
+// Pop-in button: grows with an overshoot, then (optionally) pulses.
+static void bigBtn(Rectangle q,const char* label,float size,float k,float T,float pulse){
+    float s=easeBack(k); if(k>=1) s*=1+pulse*sinf(T*4);
+    float a=Clamp01(k*3);
+    Rectangle r={q.x+q.width*(1-s)/2,q.y+q.height*(1-s)/2,q.width*s,q.height*s};
+    ui(button,r,Fade(WHITE,a)); text(label,q.x+q.width/2,q.y+q.height/2,size*s,Fade(DARK,a));
+}
+static void fit(const char* s,float x,float y,float maxW,float size,Color c){
+    Vector2 m=MeasureTextEx(font,s,size,1); if(m.x>maxW) size*=maxW/m.x;
+    DrawTextEx(font,s,{x,y},size,1,c);
+}
 static void reset(){ fs.clear(); zs.clear(); fx.clear(); hearts=3; kills=0; spawnT=7; cine=-1; drag=-1; ultCd=0; cardCd[0]=cardCd[1]=0; goal=level==1?20:35; }
 static void kill(){
     for(size_t i=0;i<zs.size();){
@@ -165,19 +232,49 @@ static void update(float dt){
     for(auto& f:fs){
         f.born+=dt; if(f.born<0.5f) continue;
         f.cd-=dt;
-        if(f.ult>0){                   // close range only: two tiles, huge damage
-            f.ult-=dt; f.energy=0;
-            if(f.act>=0){ f.act+=dt; if(f.act>0.18f) f.act=-1; }
-            if(f.cd<=0){
+        f.ucd-=dt;
+        if(f.ult>0){                   // rampage: glow, then lunge at zombies that come near
+            f.energy=0;
+            if(f.tf>0){                // transform, cannot be hurt
+                float was=f.tf; f.tf-=dt;
+                if(was>ULT_FORM*0.6f && f.tf<=ULT_FORM*0.6f){
+                    shake=0.5f; PlaySound(thud); PlaySound(zap);
+                    fx.push_back({3,{colX(f.col),rowY(f.row)+30},{0,0},0});
+                }
+                continue;
+            }
+            f.ult-=dt;
+            if(f.ult<=0 && f.act>=0) f.ult=0.001f;      // finish the swing first
+            if(f.act>=0){
+                float was=f.act; f.act+=dt;
+                if(was<0.2f && f.act>=0.2f) PlaySound(zap);
+                if(was<0.42f && f.act>=0.42f){          // impact: big damage around the landing spot
+                    for(auto& z:zs){
+                        float dx=colX(z.col)-f.tx, dy=z.y+55-f.ty;
+                        if(sqrtf(dx*dx+dy*dy)>150) continue;
+                        z.hp-=24; z.hit=0.2f; z.y=fmaxf(100,z.y-28);
+                    }
+                    shake=0.35f; PlaySound(thud);
+                    fx.push_back({3,{f.tx,f.ty-20},{0,0},0});
+                }
+                if(f.act>=1.0f){ f.act=-1; f.cd=0.25f; }
+            } else if(f.ult>1.0f && f.cd<=0){
+                float hx=colX(f.col), hy=rowY(f.row)+55, R=2.3f*166*ms, bd=1e9f; Zed* best=nullptr;
                 for(auto& z:zs){
-                    float gap=rowY(f.row)-z.y;
-                    if(z.col!=f.col || gap<-30 || gap>2*166*ms) continue;
-                    z.hp-=14; z.hit=0.15f; f.act=0; f.cd=0.35f; shake=0.1f;
-                    fx.push_back({0,{colX(f.col),rowY(f.row)-10},{colX(z.col),z.y-10},0});
+                    if(z.y>rowY(f.row)+60) continue;
+                    float dx=colX(z.col)-hx, dy=z.y+55-hy, d=sqrtf(dx*dx+dy*dy);
+                    if(d<R && d<bd){ bd=d; best=&z; }
+                }
+                if(best){
+                    float zx=colX(best->col), zy=best->y+55, vx=zx-hx, vy=zy-hy, len=fmaxf(1,sqrtf(vx*vx+vy*vy)), m=fmaxf(0,len-70);
+                    f.tx=hx+vx/len*m; f.ty=hy+vy/len*m; f.act=0;
+                    f.face=zx<hx-5?2:zx>hx+5?1:(f.col==2?2:1);
                 }
             }
-            if(!IsSoundPlaying(buzz)) PlaySound(buzz);
-            if(f.ult<=0){ f.act=-1; f.cd=0.3f; }
+            if(f.ult<=0){              // rampage over
+                f.ult=0; f.act=-1; f.cd=0.3f; f.tf=0;
+                fx.push_back({3,{colX(f.col),rowY(f.row)+30},{0,0},0});
+            }
             continue;
         }
         Zed* t=nullptr;
@@ -186,7 +283,7 @@ static void update(float dt){
         float was=f.act;
         f.act+=dt;
         if(was<0.46f && f.act>=0.46f && t){
-            t->hp-=4; t->hit=0.12f; f.energy=fminf(1,f.energy+0.1f);
+            t->hp-=4; t->hit=0.12f; f.energy=fminf(1,f.energy+ULT_CHARGE);
             float d=f.col==2?-1.0f:1.0f;
             fx.push_back({0,{colX(f.col)+d*54,rowY(f.row)+55-93},{colX(t->col),t->y-20},0});
             PlaySound(zap);
@@ -227,15 +324,29 @@ bg=load("map.png"); bar=load("bar.png"); card=load("card.png"); roundT=load("rou
         float dt=fminf(GetFrameTime(),0.033f);
         Vector2 m={GetMouseX()/sc,GetMouseY()/sc};
         bool tap=IsMouseButtonPressed(0);
-        Rectangle lv1={110,H*0.71f,500,125}, lv2={110,H*0.71f+145,500,125}, ult_={560,H-375,130,130};
-        int ready=-1;
-        for(int i=0;i<(int)fs.size();i++) if(fs[i].energy>=1 && ultCd<=0){ ready=i; break; }
+        scrT+=dt;
+        Rectangle playB={110,H*0.66f,500,125}, updB={170,H*0.66f+150,380,100};
+        Rectangle lv1={40,H*0.25f,310,460}, lv2={370,H*0.25f,310,460}, backB={210,H*0.25f+520,300,110};
+        Rectangle ult_={560,H-375,130,130};
+        int ready=-1, coolI=-1; float coolLeft=0;
+        for(int i=0;i<(int)fs.size();i++) if(fs[i].energy>=1 && ultCd<=0 && fs[i].ucd<=0){ ready=i; break; }
+        if(ready<0) for(int i=0;i<(int)fs.size();i++) if(fs[i].energy>=1){ float c=fmaxf(fs[i].ucd,ultCd); if(coolI<0||c<coolLeft){ coolI=i; coolLeft=c; } }
 
         if(screen==0){
-            int pickL=tap?(CheckCollisionPointRec(m,lv1)?1:CheckCollisionPointRec(m,lv2)?2:0):0;
-            if(pickL){ PlaySound(bubble); level=pickL; reset(); screen=1; }
+            if(tap && scrT>1.1f){
+                if(CheckCollisionPointRec(m,playB)){ PlaySound(bubble); go(2); }
+                else if(CheckCollisionPointRec(m,updB)){ PlaySound(bubble); go(3); }
+            }
+        } else if(screen==2){
+            if(tap && scrT>0.4f){
+                int pickL=CheckCollisionPointRec(m,lv1)?1:CheckCollisionPointRec(m,lv2)?2:0;
+                if(pickL){ PlaySound(bubble); level=pickL; reset(); go(1); }
+                else if(CheckCollisionPointRec(m,backB)){ PlaySound(bubble); go(0); }
+            }
+        } else if(screen==3){
+            if(tap && scrT>0.3f){ PlaySound(bubble); go(0); }
         } else if(hearts<=0 || kills>=goal){
-            if(tap){ PlaySound(bubble); screen=0; }
+            if(tap){ PlaySound(bubble); go(0); }
         } else if(cine>=0){
             float was=cine; cine+=dt;
             if(was<2.1f && cine>=2.1f){ PlaySound(thud); PlaySound(zap); shake=0.6f; for(auto& z:zs) z.hp=0; kill(); }
@@ -243,8 +354,9 @@ bg=load("map.png"); bar=load("bar.png"); card=load("card.png"); roundT=load("rou
         } else {
             if(tap){
                 if(ready>=0 && CheckCollisionPointRec(m,ult_)){
-                    fs[ready].energy=0; ultCd=8; fs[ready].ult=8; fs[ready].act=-1; fs[ready].cd=0;
-                    shake=0.4f; PlaySound(buzz);
+                    Fram& u=fs[ready];
+                    u.energy=0; u.ult=ULT_TIME; u.tf=ULT_FORM; u.ucd=ULT_FRAM_CD; ultCd=ULT_ALL_CD;
+                    u.act=-1; u.cd=0.5f; u.face=0; shake=0.2f; PlaySound(buzz);
                 } else for(int i=0;i<1;i++) if(CheckCollisionPointRec(m,{20+i*172.0f,H-230,170,215}) && cardCd[i]<=0){ drag=i; PlaySound(bubble); }
             }
             if(drag>=0 && IsMouseButtonReleased(0)){
@@ -272,28 +384,75 @@ bg=load("map.png"); bar=load("bar.png"); card=load("card.png"); roundT=load("rou
         BeginMode2D(cam);
         ui(bg,{ox,oy,bg.width*ms,bg.height*ms},WHITE);
         if(screen==0){
-            float ts=fmaxf(720.0f/title.width,H/title.height);
-            ui(title,{(720-title.width*ts)/2,H-title.height*ts,title.width*ts,title.height*ts},WHITE);
-            ui(bar,{60,H*0.1f,600,160},WHITE);
-            text("FRAMS",360,H*0.1f+78,100,DARK);
+            float T=scrT, ts=fmaxf(720.0f/title.width,H/title.height);
+            float z=1+0.045f*(0.5f-0.5f*cosf(T*0.45f));        // slow breathing zoom
+            float tw=title.width*ts*z, th=title.height*ts*z, tx0=360-tw/2, ty0=H-th;
+            ui(title,{tx0,ty0,tw,th},WHITE);
+            for(int i=0;i<26;i++){                              // drifting light motes
+                float x=fmodf(i*97.0f+T*(5+(i%4)*3)+sinf(T*0.6f+i)*28,720.0f);
+                float y=fmodf(i*137.0f,H*0.8f)-fmodf(T*(9+(i%5)*5),H*0.8f); if(y<0) y+=H*0.8f;
+                float tw2=0.5f+0.5f*sinf(T*2+i*1.7f);
+                DrawCircleGradient(x,y+H*0.05f,9+tw2*4,Fade({255,240,150,255},0.1f+0.45f*tw2),Fade({255,240,150,255},0));
+                DrawCircle(x,y+H*0.05f,2,Fade(WHITE,0.4f+0.5f*tw2));
+            }
+            for(int i=0;i<7;i++){                               // falling leaves
+                float x=fmodf(i*131.0f+T*(22+i*3),800.0f)-40, y=fmodf(i*257.0f+T*(30+i*5),H+80)-40;
+                DrawRectanglePro({x,y,13,7},{6,3},T*60+i*40,Fade({110,200,60,255},0.85f));
+            }
+            float wx=tx0+0.74f*tw, wy=ty0+0.66f*th, ex=tx0+0.686f*tw, ey=ty0+0.722f*th;
+            if(fmodf(T,2.2f)<0.28f) bolt({wx-30,wy-40},{wx+30,wy+30},3);   // wolf sparks
+            float gl=fmodf(T+0.6f,3.2f);                        // eye glint
+            if(gl<0.4f){ float k=gl/0.4f, r=26*sinf(k*PI); DrawLineEx({ex-r,ey},{ex+r,ey},3,Fade(WHITE,1-k*0.5f)); DrawLineEx({ex,ey-r},{ex,ey+r},3,Fade(WHITE,1-k*0.5f)); }
+            float kb=Clamp01((T-0.35f)/0.8f), amp=6*Clamp01((T-1.2f)/0.6f);
+            float by=(1-easeBack(kb))*-260+sinf(T*1.6f)*amp, ka=Clamp01(kb*4);
+            ui(bar,{60,H*0.1f+by,600,160},Fade(WHITE,ka));
+            text("FRAMS",360,H*0.1f+78+by,100,Fade(DARK,ka));
+            bigBtn(playB,"PLAY",64,Clamp01((T-0.75f)/0.55f),T,0.035f);
+            bigBtn(updB,"UPDATE",44,Clamp01((T-0.95f)/0.55f),T,0);
+            float kn=Clamp01((T-1.45f)/0.4f);
+            if(kn>0){ float bs=easeBack(kn)*(1+0.08f*sinf(T*5)); Vector2 c={updB.x+updB.width-28,updB.y+14};
+                DrawCircle(c.x,c.y,30*bs,{235,60,50,255}); DrawRing(c,26*bs,30*bs,0,360,24,{255,230,200,255}); text("NEW",c.x,c.y,22*bs,WHITE); }
+        } else if(screen==2){
+            float T=scrT;
+            DrawRectangle(0,0,720,H,Fade(BLACK,0.28f));
+            float hy=(1-easeBack(Clamp01(T/0.5f)))*-200;
+            ui(bar,{40,60+hy,640,130},WHITE); text("CHOOSE YOUR LEVEL",360,125+hy,44,DARK);
             for(int i=0;i<2;i++){
                 Rectangle q=i?lv2:lv1;
-                ui(button,q,WHITE);
-                text(i?"PLAY LEVEL 2":"PLAY LEVEL 1",360,q.y+q.height/2,46,DARK);
+                float k=Clamp01((T-0.15f-i*0.12f)/0.5f), s2=easeBack(k), bob=k>=1?sinf(T*2+i*1.5f)*4:0;
+                ui(card,{q.x+q.width*(1-s2)/2,q.y+q.height*(1-s2)/2+bob,q.width*s2,q.height*s2},WHITE);
+                float a=Clamp01((k-0.5f)/0.5f), cx=q.x+q.width/2, cy=q.y+bob;
+                text(i?"LEVEL 2":"LEVEL 1",cx,cy+75,42,Fade(DARK,a));
+                spr(zed[0],cx,cy+325,215.0f/zed[0].height,1,1,0,false,i?Color{255,175,160,(unsigned char)(255*a)}:Fade(WHITE,a));
+                text(i?"35 zombies":"20 zombies",cx,cy+362,30,Fade(DARK,a));
+                text(i?"Hard":"Easy",cx,cy+397,26,Fade(DARK,a));
             }
+            bigBtn(backB,"BACK",44,Clamp01((T-0.5f)/0.5f),T,0);
+            float tt=T+1.3f, br=sinf(tt*3)*0.025f;
+            DrawEllipse(360,H-95,85,18,Fade(BLACK,0.2f));
+            spr(fmodf(tt,3.4f)<0.16f?blinkB:wolf[0],360,H-90,220.0f/wolf[0].height,1-br,1+br,sinf(tt*1.3f)*1.5f,false,Fade(WHITE,Clamp01((T-0.6f)/0.4f)));
+        } else if(screen==3){
+            float T=scrT;
+            DrawRectangle(0,0,720,H,Fade(BLACK,0.35f));
+            float hy=(1-easeBack(Clamp01(T/0.5f)))*-200;
+            ui(bar,{40,60+hy,640,130},WHITE); text("WHAT'S NEW",360,125+hy,48,DARK);
+            Rectangle pr={60,H*0.2f,600,720};
+            float s2=easeBack(Clamp01((T-0.15f)/0.5f));
+            ui(card,{pr.x+pr.width*(1-s2)/2,pr.y+pr.height*(1-s2)/2,pr.width*s2,pr.height*s2},WHITE);
+            if(T>0.65f){
+                const char* L[]={"- Ultimate is a 10s RAMPAGE","- Rare: charge it by fighting","- Long cooldown for each Fram","- Only one ultimate at a time","- New level select screen","- Livelier title screen"};
+                float a=Clamp01((T-0.65f)/0.3f);
+                text("Version 7",360,pr.y+120,46,Fade(DARK,a));
+                for(int i=0;i<6;i++) fit(L[i],pr.x+80,pr.y+190+i*78,pr.width-160,30,Fade(DARK,a));
+            }
+            text("Tap to go back",360,pr.y+pr.height+60,34,Fade(WHITE,0.65f+0.35f*sinf(T*4)));
         } else {
             if(drag>=0) for(int c=0;c<3;c++) for(int r=0;r<10;r++) if(allowed(r))
                 DrawRectangleRounded({colX(c)-70*ms,rowY(r)-70*ms,140*ms,140*ms},0.25f,8,Fade(WHITE,fabsf(m.x-colX(c))<84*ms && fabsf(m.y-rowY(r))<83*ms?0.55f:0.18f));
             std::vector<std::pair<float,int>> order;
-            for(int i=0;i<(int)fs.size();i++) order.push_back({rowY(fs[i].row),i});
+            for(int i=0;i<(int)fs.size();i++) order.push_back({rowY(fs[i].row)+((fs[i].ult>0&&fs[i].tf<=0&&fs[i].act>=0)?rampOffAt(fs[i],fs[i].act).y:0.0f),i});
             for(int i=0;i<(int)zs.size();i++) order.push_back({zs[i].y,-1-i});
             std::sort(order.begin(),order.end());
-            for(auto& f:fs) if(f.ult>0){       // charged lane
-                float x=colX(f.col), y=rowY(f.row), top=y-2*166*ms;
-                DrawRectangleRounded({x-70*ms,top,140*ms,y-top},0.3f,8,Fade(CYAN,0.2f));
-                bolt({x-60*ms,y},{x-60*ms,top},3); bolt({x+60*ms,y},{x+60*ms,top},3);
-                bolt({x-60*ms,top},{x+60*ms,top},6);
-            }
             for(auto& o:order) if(o.second>=0){ Fram& f=fs[o.second]; drawFram(f); } else drawZed(zs[-1-o.second]);
             for(auto& f:fx){
                 if(f.type==0) bolt(f.a,f.b,5);
@@ -302,6 +461,12 @@ bg=load("map.png"); bar=load("bar.png"); card=load("card.png"); roundT=load("rou
                     DrawRing(f.a,k*130,k*130+14*(1-k),0,360,40,Fade(WHITE,1-k));
                     for(int i=0;i<14;i++){ float a=i*0.45f; DrawCircle(f.a.x+cosf(a)*120*k,f.a.y+sinf(a)*55*k,20*(1-k),Fade({255,245,200,255},1-k)); }
                     if(k<0.35f) bolt({f.a.x,f.a.y-420},f.a,10);
+                }
+                else if(f.type==3){                  // power burst
+                    float k=f.t/0.5f;
+                    DrawCircleGradient(f.a.x,f.a.y-30,40+k*170,Fade(WHITE,0.7f*(1-k)),Fade(CYAN,0));
+                    DrawRing(f.a,k*150,k*150+16*(1-k),0,360,40,Fade(CYAN,1-k));
+                    for(int i=0;i<10;i++){ float a=i*0.628f+0.3f, r0=k*70, r1=k*70+30*(1-k); DrawLineEx({f.a.x+cosf(a)*r0,f.a.y+sinf(a)*r0*0.6f},{f.a.x+cosf(a)*r1,f.a.y+sinf(a)*r1*0.6f},4,Fade(WHITE,1-k)); }
                 }
                 else for(int i=0;i<8;i++){ float k=f.t/0.45f; DrawCircle(f.a.x+cosf(i*0.79f)*85*k,f.a.y+sinf(i*0.79f)*85*k,13*(1-k),{200,255,130,255}); }
             }
@@ -324,6 +489,11 @@ bg=load("map.png"); bar=load("bar.png"); card=load("card.png"); roundT=load("rou
                 ui(roundT,{ult_.x-p,ult_.y-p,ult_.width+p*2,ult_.height+p*2},WHITE);
                 spr((fs[ready].kind?wolfB:wolf)[2],ult_.x+70,ult_.y+102,66.0f/wolf[2].height,1,1,0,false,WHITE);
             }
+            else if(coolI>=0 && coolLeft>0){
+                ui(roundT,ult_,Color{120,120,130,210});
+                spr((fs[coolI].kind?wolfB:wolf)[2],ult_.x+70,ult_.y+102,66.0f/wolf[2].height,1,1,0,false,Fade(GRAY,0.6f));
+                text(TextFormat("%d",(int)coolLeft+1),ult_.x+65,ult_.y+62,46,WHITE);
+            }
             if(hearts<=0 || kills>=goal){
                 DrawRectangle(0,0,720,H,Fade(BLACK,0.55f));
                 ui(button,{90,H*0.42f,540,170},WHITE);
@@ -331,6 +501,7 @@ bg=load("map.png"); bar=load("bar.png"); card=load("card.png"); roundT=load("rou
                 text("Tap for menu",360,H*0.42f+120,30,DARK);
             }
         }
+        { float fa=1-ease(scrT/(screen==0?1.1f:0.3f)); if(fa>0) DrawRectangle(-20,-20,760,(int)H+40,Fade(BLACK,fa)); }
         EndMode2D();
         EndDrawing();
     }
